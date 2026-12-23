@@ -20,9 +20,13 @@ const OUTSIDE = -1;
  * Reports import cycles in which a module reads a binding of another module of the same cycle while it loads.
  *
  * In a cycle, one module of the cycle always starts loading before the others have finished.  Reading a binding of an
- * unfinished module throws a `ReferenceError` or yields `undefined`, depending on which module loads first, and that
- * depends on the entry point.  So every load-time read inside a cycle is reported, whatever the entry point.  Cycles
- * whose modules only use each other inside functions are harmless and appear only in a count.
+ * unfinished module throws a `ReferenceError` or yields `undefined`, depending on which module loads first.  Other
+ * cycles appear only in a count.
+ *
+ * The report comes from reading the source and explains where a failure comes from.  It misses some load-time reads,
+ * such as reads in callbacks run at load time or through a barrel that is part of the cycle, and it does not see
+ * modules that depend on the side effects of another module.  `nacho-build load-check` finds load failures by loading
+ * the built modules.
  */
 export async function reportCycles(pkg: Package, progress: Progress, api: API) {
     const report = await progress.run(pkg.name, () => analyzeCycles(pkg, progress, api));
@@ -95,11 +99,15 @@ async function analyzeCycles(pkg: Package, progress: Progress, api: API): Promis
             if (imported === undefined) {
                 continue;
             }
-            const to = definerOf(graph, imported.target, imported.binding.imported) ?? imported.target;
+            const definer = definerOf(graph, imported.target, imported.binding.imported) ?? {
+                node: imported.target,
+                name: imported.binding.imported,
+            };
+            const to = definer.node;
             if (to === OUTSIDE || componentIds[to] !== componentIds[from]) {
                 continue;
             }
-            if (use.kind === "reads" && graph.exports[to].functions.has(imported.binding.imported)) {
+            if (use.kind === "reads" && graph.exports[to].functions.has(definer.name)) {
                 continue;
             }
             if (to === from && !graph.edges[from].includes(from)) {
@@ -108,10 +116,13 @@ async function analyzeCycles(pkg: Package, progress: Progress, api: API): Promis
             usesByTarget.set(to, [...(usesByTarget.get(to) ?? []), use]);
         }
         for (const [to, uses] of usesByTarget) {
-            const cycle = [
-                ...shortestPath(graph.edges, from, to, componentIds),
-                ...shortestPath(graph.edges, to, from, componentIds).slice(1),
-            ];
+            const cycle =
+                from === to
+                    ? [from, from]
+                    : [
+                          ...shortestPath(graph.edges, from, to, componentIds),
+                          ...shortestPath(graph.edges, to, from, componentIds).slice(1),
+                      ];
             risks.push({ from, to, uses, cycle });
         }
     }
@@ -184,12 +195,17 @@ function moduleGraph(pkg: Package, files: string[], api: API, onStep: () => void
 }
 
 /**
- * Follows re-exports from `node` to the node that defines the export `name`.  Returns {@link OUTSIDE} for a definition
- * outside the package, and `undefined` when no definition is found.  A namespace (`*`) stops at the node it names.
+ * Follows re-exports from `node` to the node that defines the export `name`, and the name it has there.  The node is
+ * {@link OUTSIDE} for a definition outside the package; the result is `undefined` when no definition is found.  A namespace (`*`) stops at the node it names.
  */
-function definerOf(graph: ModuleGraph, node: number, name: string, seen = new Set<string>()): number | undefined {
+function definerOf(
+    graph: ModuleGraph,
+    node: number,
+    name: string,
+    seen = new Set<string>(),
+): { node: number; name: string } | undefined {
     if (node === OUTSIDE || name === "*") {
-        return node;
+        return { node, name };
     }
     const key = `${node} ${name}`;
     if (seen.has(key)) {
@@ -199,7 +215,7 @@ function definerOf(graph: ModuleGraph, node: number, name: string, seen = new Se
 
     const exports = graph.exports[node];
     if (exports.declared.has(name)) {
-        return node;
+        return { node, name };
     }
     for (const { exported, target, imported } of exports.forwarded) {
         if (exported === name) {
@@ -207,10 +223,15 @@ function definerOf(graph: ModuleGraph, node: number, name: string, seen = new Se
         }
     }
     for (const star of exports.stars) {
-        const definer = definerOf(graph, star, name, seen);
-        if (definer !== undefined) {
-            return definer;
+        if (star !== OUTSIDE) {
+            const definer = definerOf(graph, star, name, seen);
+            if (definer !== undefined) {
+                return definer;
+            }
         }
+    }
+    if (exports.stars.includes(OUTSIDE)) {
+        return { node: OUTSIDE, name };
     }
     return undefined;
 }
@@ -287,10 +308,6 @@ function stronglyConnectedComponents(edges: number[][]) {
 
 /** Shortest import path from `from` to `to` within their strongly connected component, both ends included. */
 function shortestPath(edges: number[][], from: number, to: number, componentIds: number[]) {
-    if (from === to) {
-        return edges[from].includes(from) ? [from, to] : [from];
-    }
-
     const previous = new Map<number, number>([[from, from]]);
     const pending = [from];
     for (let index = 0; index < pending.length && !previous.has(to); index++) {

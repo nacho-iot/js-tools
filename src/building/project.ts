@@ -138,7 +138,9 @@ export class Project {
     }
 
     async #build(format: Format, indir: string, outdir: string) {
-        const entryPoints = await this.#targetsOf(indir, outdir, "ts", "js");
+        const entryPoints = (await this.#targetsOf(indir, outdir, "ts", "js")).filter(
+            ({ in: file }) => !file.endsWith(".d.ts"),
+        );
 
         const configPath = this.pkg.resolve(CONFIG_PATH);
         for (const entry of entryPoints) {

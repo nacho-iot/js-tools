@@ -9,6 +9,7 @@ import { commander } from "../util/commander.js";
 import { Package } from "../util/package.js";
 import { reportCycles } from "./cycles.js";
 import { Graph } from "./graph.js";
+import { checkModuleLoading } from "./load-check.js";
 import { ProjectBuilder, Target } from "./project-builder.js";
 import { Project } from "./project.js";
 import { manageVersion, VersionArgs } from "../versioning/cli.js";
@@ -24,6 +25,7 @@ enum Mode {
     Relock,
     SyncTsconfigs,
     Circular,
+    LoadCheck,
     Version,
 }
 
@@ -106,9 +108,19 @@ export async function main(argv = process.argv) {
 
     program
         .command("cycles")
-        .description("find circular dependencies")
+        .description("report import cycles and the load-time reads inside them")
         .action(() => {
             mode = Mode.Circular;
+        });
+
+    let loadCheckExclude = Array<string>();
+    program
+        .command("load-check")
+        .description("import each built ESM module as the first module of a fresh node process; exits 1 if any fails")
+        .option("-x, --exclude <patterns...>", "glob patterns, relative to dist/esm, of modules to skip", [])
+        .action((opts: { exclude: string[] }) => {
+            mode = Mode.LoadCheck;
+            loadCheckExclude = opts.exclude;
         });
 
     let versionArgs: VersionArgs | undefined;
@@ -209,6 +221,21 @@ export async function main(argv = process.argv) {
                 }
             } finally {
                 api.close();
+            }
+            break;
+        }
+
+        case Mode.LoadCheck: {
+            using progress = pkg.start("Loading modules");
+            const packages = pkg.isWorkspace
+                ? (await Graph.load()).nodes.map(node => node.pkg).filter(({ isLibrary }) => isLibrary)
+                : [pkg];
+            let failures = 0;
+            for (const library of packages) {
+                failures += await checkModuleLoading(library, progress, loadCheckExclude);
+            }
+            if (failures) {
+                process.exitCode = 1;
             }
             break;
         }

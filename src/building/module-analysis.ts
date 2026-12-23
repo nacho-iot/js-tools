@@ -355,7 +355,12 @@ function valueReferencesOf(source: SourceFile) {
         }
         if (isExportDeclaration(node)) {
             const clause = node.exportClause;
-            if (node.moduleSpecifier === undefined && !node.isTypeOnly && clause !== undefined && isNamedExports(clause)) {
+            if (
+                node.moduleSpecifier === undefined &&
+                !node.isTypeOnly &&
+                clause !== undefined &&
+                isNamedExports(clause)
+            ) {
                 for (const element of clause.elements) {
                     if (!element.isTypeOnly) {
                         references.add((element.propertyName ?? element.name).text);
@@ -470,7 +475,11 @@ function exportsOf(source: SourceFile, imports: ModuleImport[]): ModuleExports {
                     for (const element of clause.elements) {
                         if (!element.isTypeOnly) {
                             const imported = (element.propertyName ?? element.name).text;
-                            exports.forwarded.push({ exported: element.name.text, specifier: specifier.text, imported });
+                            exports.forwarded.push({
+                                exported: element.name.text,
+                                specifier: specifier.text,
+                                imported,
+                            });
                         }
                     }
                 }
@@ -500,8 +509,8 @@ function exportsOf(source: SourceFile, imports: ModuleImport[]): ModuleExports {
                 exports.declared.add("default");
             }
         } else if (hasModifier(statement, ModifierFlags.Export) && !hasModifier(statement, ModifierFlags.Ambient)) {
-            for (const name of declaredNames(statement)) {
-                const exported = hasModifier(statement, ModifierFlags.Default) ? "default" : name;
+            const names = hasModifier(statement, ModifierFlags.Default) ? ["default"] : declaredNames(statement);
+            for (const exported of names) {
                 exports.declared.add(exported);
                 if (isFunctionDeclaration(statement)) {
                     exports.functions.add(exported);

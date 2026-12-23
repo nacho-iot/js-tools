@@ -426,9 +426,15 @@ export type PackageJson = {
     name?: string;
     version?: string;
     imports?: Record<string, string>;
+    private?: boolean;
     nacho?: {
         kind?: "app" | "lib";
         test?: boolean;
+        /**
+         * Settings of `nacho-build load-check`.  `false` skips the package.  An object enables a private package, which
+         * is skipped by default because its modules are often scripts that do work when loaded.
+         */
+        loadCheck?: false | { exclude?: string[] };
     };
     scripts?: Record<string, string>;
     exports?: Exports;

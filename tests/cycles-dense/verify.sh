@@ -39,7 +39,7 @@ if kill -0 "$search" 2>/dev/null; then
     exit 1
 fi
 wait "$search"
-perl -pi -e 's/\e\[[0-9;]*m//g' "$log"
+perl -pi -e 's/\e\[[0-9;]*m//g; s{\\}{/}g' "$log"
 
 if ! grep -q "1 import cycle spans 2 modules; 1 load-time use inside them" "$log" ||
     ! grep -qE "^  loop\.js reads last .* from last\.js$" "$log"; then

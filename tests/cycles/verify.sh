@@ -5,7 +5,7 @@ nacho-build --clean
 
 log=$(mktemp)
 nacho-build cycles >"$log" 2>&1
-perl -pi -e 's/\e\[[0-9;]*m//g' "$log"
+perl -pi -e 's/\e\[[0-9;]*m//g; s{\\}{/}g' "$log"
 
 fail() {
     echo "ERROR: $1" >&2
@@ -23,21 +23,25 @@ grep -q "Load-time uses inside import cycles:" "$log" || fail "expected a load-t
 # barrel-p ⇄ barrel-q through a barrel that re-exports barrel-q
 # uncovered-o ⇄ uncovered-p in test/, which no tsconfig includes
 # parent-q ⇄ parent-r through a `../` import
+# extstar-a ⇄ extstar-k through a barrel whose first `export *` names another package
+# self-s reads its own namespace import
 for pair in mixed-g:mixed-h extends-u:extends-v local-w:local-x static-y:static-z barrel-p:barrel-q \
-    ../test/uncovered-o:../test/uncovered-p nested/parent-q:parent-r; do
+    ../test/uncovered-o:../test/uncovered-p nested/parent-q:parent-r extstar-a:extstar-k self-s:self-s; do
     grep -qE "^  ${pair%%:*}\.js .* from ${pair##*:}\.js$" "$log" || fail "expected ${pair%%:*} to read ${pair##*:} at load time"
 done
 
 # Import cycles that are harmless: uses only inside functions (value-a ⇄ value-b), in instance fields
-# (instance-i1 ⇄ instance-i2) and of hoisted function declarations (hoisted-f1 ⇄ hoisted-f2).
+# (instance-i1 ⇄ instance-i2) and of hoisted function declarations (hoisted-f1 ⇄ hoisted-f2), also when renamed by a
+# re-export (rename-a ⇄ rename-b) or anonymous (anon-a ⇄ anon-b).
 # Import edges that do not exist at run time, each paired with a load-time read in the other direction:
 # `import type` (type-c ⇄ type-d), `export type` (texp-k ⇄ texp-l, texp-m ⇄ texp-n), `import()` (lazy-e ⇄ lazy-f),
 # `import {}` (empty-i ⇄ empty-j) and an import used only as a type (elided-s ⇄ elided-t).
 for f in value-a value-b instance-i1 instance-i2 hoisted-f1 hoisted-f2 type-c type-d texp-k texp-l texp-m texp-n \
-    lazy-e lazy-f empty-i empty-j elided-s elided-t barrel-index; do
+    lazy-e lazy-f empty-i empty-j elided-s elided-t barrel-index rename-a rename-b anon-a anon-b; do
     if grep -qE "^  $f\.js " "$log"; then
         fail "$f must not be reported"
     fi
 done
 
-grep -q "10 import cycles span 21 modules; 7 load-time uses inside them" "$log" || fail "unexpected summary"
+grep -q "14 import cycles span 30 modules; 9 load-time uses inside them" "$log" || fail "unexpected summary"
+grep -qE "^    self-s\.js → self-s\.js$" "$log" || fail "expected the self-import cycle to be printed once"

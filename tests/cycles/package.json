@@ -17,5 +17,8 @@
                 "default": "./dist/cjs/index.js"
             }
         }
+    },
+    "dependencies": {
+        "ext-lib": "file:./ext-lib"
     }
 }
