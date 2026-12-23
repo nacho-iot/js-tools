@@ -346,7 +346,7 @@ function resolveDeps(pkg: Package, sourceFilename: string, deps: string[]) {
             dep = aliases.rewrite(dep);
             base = pkg.path;
         }
-        if (dep.startsWith("./")) {
+        if (dep.startsWith("./") || dep.startsWith("../")) {
             resolved.push(resolve(base, dep));
         }
     }

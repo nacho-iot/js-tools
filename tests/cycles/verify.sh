@@ -17,7 +17,8 @@ grep -q "Cycles detected:" "$log" || fail "expected a cycle report"
 # value-a ⇄ value-b via a plain import and an `export * from` re-export
 # mixed-g ⇄ mixed-h via an import mixing type and value bindings
 # uncovered-o ⇄ uncovered-p sit in test/, which no tsconfig includes
-for f in value-a value-b mixed-g mixed-h uncovered-o uncovered-p; do
+# parent-q ⇄ parent-r via a `../` import
+for f in value-a value-b mixed-g mixed-h uncovered-o uncovered-p parent-q parent-r; do
     grep -q "$f" "$log" || fail "expected $f in the cycle report"
 done
 
