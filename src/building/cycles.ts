@@ -88,65 +88,34 @@ function dependencyGraph(deps: Record<string, string[]>): DependencyGraph {
 
 /**
  * Lists the elementary cycles of a graph with Johnson's algorithm, at most `limit` of them.  Each cycle starts at its
- * node with the lowest index.  Run time is O(nodes + edges) for files that lie on no cycle, plus O(size of the strongly
- * connected component) for each file on a cycle and for each reported cycle.  The search keeps its own stack, so a
- * large component cannot overflow the call stack.
+ * node with the lowest index.  Run time is O((nodes + edges) × (cycles + 1)).  The searches keep their own stacks, so
+ * a large component cannot overflow the call stack.
  *
  * @see Donald B. Johnson, "Finding All the Elementary Circuits of a Directed Graph", SIAM J. Comput. 4(1), 1975
  */
 function findCycles({ names, edges }: DependencyGraph, limit: number, onStep: () => void) {
     const cycles = Array<string[]>();
     const nodeCount = edges.length;
-    const componentIds = stronglyConnectedComponents(edges);
-    const componentSizes = new Map<number, number>();
-    for (const id of componentIds) {
-        componentSizes.set(id, (componentSizes.get(id) ?? 0) + 1);
-    }
-    const predecessors = Array.from({ length: nodeCount }, () => Array<number>());
-    edges.forEach((successors, node) => successors.forEach(successor => predecessors[successor].push(node)));
-
     const blocked = Array<boolean>(nodeCount).fill(false);
     const blockedBy = Array.from({ length: nodeCount }, () => new Set<number>());
-    let start = 0;
-    let component = new Set<number>();
 
-    for (; start < nodeCount && cycles.length < limit; start++) {
-        if (componentSizes.get(componentIds[start])! === 1 && !edges[start].includes(start)) {
-            continue;
+    for (let from = 0; from < nodeCount && cycles.length < limit; ) {
+        const next = lowestCyclicComponent(edges, from);
+        if (next === undefined) {
+            break;
         }
-        component = startComponent();
-        for (const node of component) {
+        for (const node of next.component) {
             blocked[node] = false;
             blockedBy[node].clear();
         }
-        searchFromStart();
+        searchFrom(next.start, next.component);
+        from = next.start + 1;
     }
 
     return cycles;
 
-    /** Nodes that lie on a cycle through `start` using only nodes with an index of `start` or higher. */
-    function startComponent() {
-        const reachable = walk(node => edges[node]);
-        const reaching = walk(node => predecessors[node]);
-        return new Set([...reachable].filter(node => reaching.has(node)));
-    }
-
-    function walk(next: (node: number) => number[]) {
-        const seen = new Set([start]);
-        const pending = [start];
-        while (pending.length) {
-            for (const node of next(pending.pop()!)) {
-                if (node >= start && componentIds[node] === componentIds[start] && !seen.has(node)) {
-                    seen.add(node);
-                    pending.push(node);
-                }
-            }
-        }
-        return seen;
-    }
-
     /** Johnson's CIRCUIT procedure, with an explicit stack of path frames in place of recursion. */
-    function searchFromStart() {
+    function searchFrom(start: number, component: Set<number>) {
         const path = [{ node: start, nextSuccessor: 0, found: false }];
         blocked[start] = true;
 
@@ -202,18 +171,20 @@ function findCycles({ names, edges }: DependencyGraph, limit: number, onStep: ()
     }
 }
 
-/** Tarjan's algorithm without recursion.  Returns the component id of each node. */
-function stronglyConnectedComponents(edges: number[][]) {
+/**
+ * Finds, among the nodes with an index of `from` or higher, the strongly connected component that contains a cycle and
+ * has the lowest least node.  Uses Tarjan's algorithm with an explicit stack.
+ */
+function lowestCyclicComponent(edges: number[][], from: number) {
     const nodeCount = edges.length;
     const order = Array<number>(nodeCount).fill(-1);
     const lowLink = Array<number>(nodeCount).fill(0);
-    const componentIds = Array<number>(nodeCount).fill(-1);
     const onStack = Array<boolean>(nodeCount).fill(false);
     const stack = Array<number>();
     let nextOrder = 0;
-    let nextComponent = 0;
+    let best: { start: number; component: Set<number> } | undefined;
 
-    for (let root = 0; root < nodeCount; root++) {
+    for (let root = from; root < nodeCount; root++) {
         if (order[root] !== -1) {
             continue;
         }
@@ -225,6 +196,9 @@ function stronglyConnectedComponents(edges: number[][]) {
             const successors = edges[frame.node];
             if (frame.nextSuccessor < successors.length) {
                 const successor = successors[frame.nextSuccessor++];
+                if (successor < from) {
+                    continue;
+                }
                 if (order[successor] === -1) {
                     visit(successor);
                     path.push({ node: successor, nextSuccessor: 0 });
@@ -240,23 +214,37 @@ function stronglyConnectedComponents(edges: number[][]) {
                 lowLink[parent.node] = Math.min(lowLink[parent.node], lowLink[frame.node]);
             }
             if (lowLink[frame.node] === order[frame.node]) {
+                const component = new Set<number>();
                 let member;
                 do {
                     member = stack.pop()!;
                     onStack[member] = false;
-                    componentIds[member] = nextComponent;
+                    component.add(member);
                 } while (member !== frame.node);
-                nextComponent++;
+                consider(component);
             }
         }
     }
 
-    return componentIds;
+    return best;
 
     function visit(node: number) {
         order[node] = lowLink[node] = nextOrder++;
         stack.push(node);
         onStack[node] = true;
+    }
+
+    function consider(component: Set<number>) {
+        let start = nodeCount;
+        for (const node of component) {
+            start = Math.min(start, node);
+        }
+        if (component.size === 1 && !edges[start].includes(start)) {
+            return;
+        }
+        if (best === undefined || start < best.start) {
+            best = { start, component };
+        }
     }
 }
 
