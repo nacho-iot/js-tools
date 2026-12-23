@@ -23,11 +23,10 @@ import {
     isStringLiteral,
     Node,
     SourceFile,
-} from "typescript/unstable/ast";
-import { API } from "typescript/unstable/sync";
+} from "typescript/ast";
+import { API } from "typescript/sync";
 import { std } from "../ansi-text/std.js";
 import { ansi } from "../ansi-text/text-builder.js";
-import { BuildError } from "./error.js";
 
 export async function reportCycles(pkg: Package, progress: Progress, api: API) {
     const cycles = await progress.run(pkg.name, () => identifyCycles(pkg, progress, api));
@@ -40,21 +39,11 @@ async function identifyCycles(pkg: Package, progress: Progress, api: API) {
     const files = await pkg.glob("{src,test}/**/*.ts");
 
     const deps = {} as Record<string, string[]>;
-    {
-        using snapshot = api.updateSnapshot({ openFiles: files });
-        for (const filename of files) {
-            progress.refresh();
-            const source = snapshot.getDefaultProjectForFile(filename)?.program.getSourceFile(filename);
-            if (source === undefined) {
-                throw new BuildError(`Cannot parse ${filename} for cycle analysis`);
-            }
-            deps[filename] = resolveDeps(pkg, filename, importsOf(source));
-        }
+    for (const filename of files) {
+        progress.refresh();
+        using parsed = api.createSourceFileFromFile(filename);
+        deps[filename] = resolveDeps(pkg, filename, importsOf(parsed.sourceFile));
     }
-
-    // Opens are ref-counted server-side; without this the shared server accumulates every package's program for the
-    // life of the run
-    api.updateSnapshot({ closeFiles: files }).dispose();
 
     const cycles = [] as string[][];
     for (const filename in deps) {
@@ -166,7 +155,7 @@ function importsAtLoadTime(node: ImportDeclaration) {
         return true;
     }
 
-    // `import type` is erased and `import defer` evaluates lazily like `import()`
+    // `import type` is erased; `import defer` and `import source` do not evaluate the module at load time
     if (clause.phaseModifier !== undefined) {
         return false;
     }
