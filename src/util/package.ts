@@ -198,6 +198,12 @@ export class Package {
         target = undefined;
     }
 
+    /** The packages this workspace lists in `workspaces`, or this package alone if it lists none. */
+    get workspacePackages() {
+        const paths = this.json.workspaces?.length ? this.json.workspaces : ["."];
+        return paths.map(path => new Package({ path: this.resolve(path) }));
+    }
+
     static get workspace() {
         return this.workspaceFor(workingDir);
     }
@@ -426,9 +432,15 @@ export type PackageJson = {
     name?: string;
     version?: string;
     imports?: Record<string, string>;
+    private?: boolean;
     nacho?: {
         kind?: "app" | "lib";
         test?: boolean;
+        /**
+         * Settings of `nacho-build load-check`.  `false` skips the package.  An object enables a private package, which
+         * is skipped by default because its modules are often scripts that do work when loaded.
+         */
+        loadCheck?: false | { exclude?: string[] };
     };
     scripts?: Record<string, string>;
     exports?: Exports;

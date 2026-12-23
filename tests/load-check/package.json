@@ -1,0 +1,34 @@
+{
+    "name": "nacho-smoke-load-check",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "main": "dist/cjs/index.js",
+    "module": "dist/esm/index.js",
+    "types": "dist/esm/index.d.ts",
+    "exports": {
+        ".": {
+            "import": {
+                "types": "./dist/esm/index.d.ts",
+                "default": "./dist/esm/index.js"
+            },
+            "require": {
+                "types": "./dist/cjs/index.d.ts",
+                "default": "./dist/cjs/index.js"
+            }
+        }
+    },
+    "nacho": {
+        "loadCheck": {
+            "exclude": [
+                "broken-by-config.js"
+            ]
+        }
+    },
+    "dependencies": {
+        "never-settles-lib": "file:./never-settles-lib",
+        "exit-lib": "file:./exit-lib",
+        "late-lib": "file:./late-lib",
+        "race-lib": "file:./race-lib"
+    }
+}

@@ -1,5 +1,7 @@
-import type { TypeC } from "./type-c.js";
+import { c } from "./type-c.js";
+
+export const d = `d${c}`;
 
 export default interface TypeD {
-    c?: TypeC;
+    c?: typeof d;
 }

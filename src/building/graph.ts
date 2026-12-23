@@ -274,14 +274,9 @@ export class Graph {
     }
 
     static async #loadNodes(workspace: Package) {
-        const workspaces = workspace.json.workspaces;
-        // Single-package mode: when no workspaces are declared, treat the workspace package itself as the sole node
-        const paths = workspaces === undefined || workspaces.length === 0 ? ["."] : [...workspaces];
-
         const nodeMap = {} as Record<string, Graph.Node>;
         const allDeps = {} as Record<string, string[]>;
-        for (const path of paths) {
-            const pkg = new Package({ path: workspace.resolve(path) });
+        for (const pkg of workspace.workspacePackages) {
             allDeps[pkg.name] = pkg.dependencies;
             nodeMap[pkg.name] = {
                 pkg,

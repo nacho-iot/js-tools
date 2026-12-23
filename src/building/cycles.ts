@@ -4,187 +4,265 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-const MAX_CYCLES = 1000;
-
 import { Package } from "../util/package.js";
 import { Progress } from "../util/progress.js";
 
 import { dirname, relative, resolve } from "node:path";
-import {
-    ExportDeclaration,
-    Expression,
-    ImportDeclaration,
-    isExportDeclaration,
-    isExternalModuleReference,
-    isImportDeclaration,
-    isImportEqualsDeclaration,
-    isNamedExports,
-    isNamedImports,
-    isStringLiteral,
-    Node,
-    SourceFile,
-} from "typescript/ast";
 import { API } from "typescript/sync";
 import { std } from "../ansi-text/std.js";
 import { ansi } from "../ansi-text/text-builder.js";
+import { analyzeModule, ImportBinding, LoadTimeUse } from "./module-analysis.js";
 
-export async function reportCycles(pkg: Package, progress: Progress, api: API) {
-    const cycles = await progress.run(pkg.name, () => identifyCycles(pkg, progress, api));
-    if (cycles) {
-        printCycles(pkg, cycles);
-    }
-}
-
-async function identifyCycles(pkg: Package, progress: Progress, api: API) {
-    const files = await pkg.glob("{src,test}/**/*.ts");
-
-    const deps = {} as Record<string, string[]>;
-    for (const filename of files) {
-        progress.refresh();
-        using parsed = api.createSourceFileFromFile(filename);
-        deps[filename] = resolveDeps(pkg, filename, importsOf(parsed.sourceFile));
-    }
-
-    const cycles = findCycles(dependencyGraph(deps), MAX_CYCLES, () => progress.refresh());
-    return cycles.length ? cycles : undefined;
-}
+/** Stands for a module outside the package.  Such a module cannot import back into the package's cycles. */
+const OUTSIDE = -1;
 
 /**
- * Module graph of one package.  A node is a source file; an edge is a load-time import of another source file of the
- * package.  Imports name the emitted `.js` file, so a dependency matches its `.ts` source as well.
+ * Reports import cycles in which a module reads a binding of another module of the same cycle while it loads.
+ *
+ * In a cycle, one module of the cycle always starts loading before the others have finished.  Reading a binding of an
+ * unfinished module throws a `ReferenceError` or yields `undefined`, depending on which module loads first.  Other
+ * cycles appear only in a count.
+ *
+ * The report comes from reading the source and explains where a failure comes from.  It misses some load-time reads,
+ * such as reads in callbacks run at load time, or reads of a module outside the cycle through a barrel inside it.
+ * It does not see modules that depend on the side effects of another module.  `nacho-build load-check` finds load
+ * failures by loading the built modules.
  */
-interface DependencyGraph {
+export async function reportCycles(pkg: Package, progress: Progress, api: API) {
+    const report = await progress.run(pkg.name, () => analyzeCycles(pkg, progress, api));
+    if (report) {
+        printReport(pkg, report);
+    }
+}
+
+/** Module graph of one package.  A node is a source file; an edge is a load-time import of another source file. */
+interface ModuleGraph {
     /** Node name for reports: the path the first incoming import used, else the source path. */
     names: string[];
 
     /** Distinct successors of each node. */
     edges: number[][];
+
+    /** Per node, each imported local binding with the node it is imported from. */
+    bindingTargets: Map<string, { target: number; binding: ImportBinding }>[];
+
+    exports: ResolvedExports[];
+
+    loadTimeUses: LoadTimeUse[][];
 }
 
-function dependencyGraph(deps: Record<string, string[]>): DependencyGraph {
-    const filenames = Object.keys(deps);
-    const indexOf = new Map(filenames.map((filename, index) => [filename, index]));
-    const names = [...filenames];
+/** Exports of a node with every specifier resolved to a node, or to {@link OUTSIDE}. */
+interface ResolvedExports {
+    declared: Set<string>;
+    functions: Set<string>;
+    forwarded: { exported: string; target: number; imported: string }[];
+    stars: number[];
+}
+
+/** Load-time reads of one module from another module of the same cycle. */
+interface CycleRisk {
+    from: number;
+    to: number;
+    uses: LoadTimeUse[];
+
+    /** The shortest import cycle through both modules, starting and ending at `from`. */
+    cycle: number[];
+}
+
+interface CycleReport {
+    graph: ModuleGraph;
+    risks: CycleRisk[];
+    cycleCount: number;
+    moduleCount: number;
+}
+
+async function analyzeCycles(pkg: Package, progress: Progress, api: API): Promise<CycleReport | undefined> {
+    const files = await pkg.glob("{src,test}/**/*.ts");
+    const graph = moduleGraph(pkg, files, api, () => progress.refresh());
+    const componentIds = stronglyConnectedComponents(graph.edges);
+
+    const members = new Map<number, number[]>();
+    componentIds.forEach((id, node) => members.set(id, [...(members.get(id) ?? []), node]));
+    const cyclic = [...members.values()].filter(
+        nodes => nodes.length > 1 || graph.edges[nodes[0]].includes(nodes[0]),
+    );
+    if (!cyclic.length) {
+        return undefined;
+    }
+
+    const inCycle = new Set(cyclic.flat());
+    const risks = Array<CycleRisk>();
+    for (let from = 0; from < graph.names.length; from++) {
+        progress.refresh();
+        const usesByTarget = new Map<number, LoadTimeUse[]>();
+        for (const use of graph.loadTimeUses[from]) {
+            const imported = graph.bindingTargets[from].get(use.name);
+            if (imported === undefined) {
+                continue;
+            }
+            const definer = definerOf(graph, imported.target, imported.binding.imported) ?? {
+                node: imported.target,
+                name: imported.binding.imported,
+            };
+            const to = definer.node;
+            if (to === OUTSIDE || componentIds[to] !== componentIds[from]) {
+                continue;
+            }
+            if (use.kind === "reads" && graph.exports[to].functions.has(definer.name)) {
+                continue;
+            }
+            if (to === from && !inCycle.has(from)) {
+                continue;
+            }
+            usesByTarget.set(to, [...(usesByTarget.get(to) ?? []), use]);
+        }
+        for (const [to, uses] of usesByTarget) {
+            const cycle =
+                from === to
+                    ? shortestCycleThrough(graph.edges, from, componentIds)
+                    : [
+                          ...shortestPath(graph.edges, from, to, componentIds),
+                          ...shortestPath(graph.edges, to, from, componentIds).slice(1),
+                      ];
+            risks.push({ from, to, uses, cycle });
+        }
+    }
+
+    return {
+        graph,
+        risks,
+        cycleCount: cyclic.length,
+        moduleCount: cyclic.reduce((count, nodes) => count + nodes.length, 0),
+    };
+}
+
+function moduleGraph(pkg: Package, files: string[], api: API, onStep: () => void): ModuleGraph {
+    const indexOf = new Map(files.map((filename, index) => [filename, index]));
+    const names = [...files];
     const named = new Set<number>();
+    const edges = Array<number[]>();
+    const bindingTargets = Array<Map<string, { target: number; binding: ImportBinding }>>();
+    const exports = Array<ResolvedExports>();
+    const loadTimeUses = Array<LoadTimeUse[]>();
 
-    const edges = filenames.map(filename => {
+    for (const filename of files) {
+        onStep();
+        using parsed = api.createSourceFileFromFile(filename);
+        const analysis = analyzeModule(parsed.sourceFile);
         const successors = new Set<number>();
-        for (const dep of deps[filename]) {
-            const target = indexOf.get(dep) ?? indexOf.get(dep.replace(/\.js$/, ".ts"));
-            if (target === undefined) {
-                continue;
+        const targets = new Map<string, { target: number; binding: ImportBinding }>();
+
+        for (const { specifier, bindings } of analysis.imports) {
+            const target = targetOf(filename, specifier);
+            for (const binding of bindings) {
+                targets.set(binding.local, { target, binding });
             }
-            successors.add(target);
-            if (!named.has(target)) {
-                named.add(target);
-                names[target] = dep;
+            if (target !== OUTSIDE) {
+                successors.add(target);
             }
         }
-        return [...successors];
-    });
 
-    return { names, edges };
-}
+        const { declared, functions, forwarded, stars } = analysis.exports;
+        exports.push({
+            declared,
+            functions,
+            forwarded: forwarded.map(({ exported, specifier, imported }) => ({
+                exported,
+                target: targetOf(filename, specifier),
+                imported,
+            })),
+            stars: stars.map(specifier => targetOf(filename, specifier)),
+        });
 
-/**
- * Lists the elementary cycles of a graph with Johnson's algorithm, at most `limit` of them.  Each cycle starts at its
- * node with the lowest index.  Run time is O((nodes + edges) × (cycles + 1)).  The searches keep their own stacks, so
- * a large component cannot overflow the call stack.
- *
- * @see Donald B. Johnson, "Finding All the Elementary Circuits of a Directed Graph", SIAM J. Comput. 4(1), 1975
- */
-function findCycles({ names, edges }: DependencyGraph, limit: number, onStep: () => void) {
-    const cycles = Array<string[]>();
-    const nodeCount = edges.length;
-    const blocked = Array<boolean>(nodeCount).fill(false);
-    const blockedBy = Array.from({ length: nodeCount }, () => new Set<number>());
-
-    for (let from = 0; from < nodeCount && cycles.length < limit; ) {
-        const next = lowestCyclicComponent(edges, from);
-        if (next === undefined) {
-            break;
-        }
-        for (const node of next.component) {
-            blocked[node] = false;
-            blockedBy[node].clear();
-        }
-        searchFrom(next.start, next.component);
-        from = next.start + 1;
+        edges.push([...successors]);
+        bindingTargets.push(targets);
+        loadTimeUses.push(analysis.loadTimeUses);
     }
 
-    return cycles;
+    return { names, edges, bindingTargets, exports, loadTimeUses };
 
-    /** Johnson's CIRCUIT procedure, with an explicit stack of path frames in place of recursion. */
-    function searchFrom(start: number, component: Set<number>) {
-        const path = [{ node: start, nextSuccessor: 0, found: false }];
-        blocked[start] = true;
-
-        while (path.length) {
-            onStep();
-            const frame = path[path.length - 1];
-            const successors = edges[frame.node];
-
-            if (frame.nextSuccessor < successors.length && cycles.length < limit) {
-                const successor = successors[frame.nextSuccessor++];
-                if (!component.has(successor)) {
-                    continue;
-                }
-                if (successor === start) {
-                    cycles.push(path.map(({ node }) => names[node]));
-                    frame.found = true;
-                } else if (!blocked[successor]) {
-                    blocked[successor] = true;
-                    path.push({ node: successor, nextSuccessor: 0, found: false });
-                }
-                continue;
-            }
-
-            path.pop();
-            if (frame.found) {
-                unblock(frame.node);
-                const parent = path[path.length - 1];
-                if (parent !== undefined) {
-                    parent.found = true;
-                }
-            } else {
-                for (const successor of successors) {
-                    if (component.has(successor)) {
-                        blockedBy[successor].add(frame.node);
-                    }
-                }
-            }
+    function targetOf(filename: string, specifier: string) {
+        const dep = resolveDep(pkg, filename, specifier);
+        const target = dep === undefined ? undefined : (indexOf.get(dep) ?? indexOf.get(dep.replace(/\.js$/, ".ts")));
+        if (dep === undefined || target === undefined) {
+            return OUTSIDE;
         }
-    }
-
-    function unblock(node: number) {
-        const pending = [node];
-        while (pending.length) {
-            const current = pending.pop()!;
-            blocked[current] = false;
-            for (const other of blockedBy[current]) {
-                if (blocked[other]) {
-                    pending.push(other);
-                }
-            }
-            blockedBy[current].clear();
+        if (!named.has(target)) {
+            named.add(target);
+            names[target] = dep;
         }
+        return target;
     }
 }
 
 /**
- * Finds, among the nodes with an index of `from` or higher, the strongly connected component that contains a cycle and
- * has the lowest least node.  Uses Tarjan's algorithm with an explicit stack.
+ * Follows re-exports from `node` to the node that defines the export `name`, and the name it has there.  The node
+ * is {@link OUTSIDE} for a definition outside the package.  Returns `undefined` when no definition is found.  A
+ * namespace (`*`) stops at the node it names.
  */
-function lowestCyclicComponent(edges: number[][], from: number) {
+function definerOf(
+    graph: ModuleGraph,
+    node: number,
+    name: string,
+    seen = new Set<string>(),
+): { node: number; name: string } | undefined {
+    if (node === OUTSIDE || name === "*") {
+        return { node, name };
+    }
+    const key = `${node} ${name}`;
+    if (seen.has(key)) {
+        return undefined;
+    }
+    seen.add(key);
+
+    const exports = graph.exports[node];
+    if (exports.declared.has(name)) {
+        return { node, name };
+    }
+    for (const { exported, target, imported } of exports.forwarded) {
+        if (exported === name) {
+            return definerOf(graph, target, imported, seen);
+        }
+    }
+    let outside = exports.stars.includes(OUTSIDE);
+    for (const star of exports.stars) {
+        if (star === OUTSIDE) {
+            continue;
+        }
+        const definer = definerOf(graph, star, name, seen);
+        if (definer?.node === OUTSIDE) {
+            outside = true;
+        } else if (definer !== undefined) {
+            return definer;
+        }
+    }
+    return outside ? { node: OUTSIDE, name } : undefined;
+}
+
+/** Resolves a specifier to an absolute path if it names a file of this package. */
+function resolveDep(pkg: Package, sourceFilename: string, specifier: string) {
+    let base = dirname(sourceFilename);
+    if (specifier.startsWith("#")) {
+        specifier = pkg.importAliases.rewrite(specifier);
+        base = pkg.path;
+    }
+    if (specifier.startsWith("./") || specifier.startsWith("../")) {
+        return resolve(base, specifier);
+    }
+}
+
+/** Tarjan's algorithm with an explicit stack.  Returns the component id of each node. */
+function stronglyConnectedComponents(edges: number[][]) {
     const nodeCount = edges.length;
     const order = Array<number>(nodeCount).fill(-1);
     const lowLink = Array<number>(nodeCount).fill(0);
+    const componentIds = Array<number>(nodeCount).fill(-1);
     const onStack = Array<boolean>(nodeCount).fill(false);
     const stack = Array<number>();
     let nextOrder = 0;
-    let best: { start: number; component: Set<number> } | undefined;
+    let nextComponent = 0;
 
-    for (let root = from; root < nodeCount; root++) {
+    for (let root = 0; root < nodeCount; root++) {
         if (order[root] !== -1) {
             continue;
         }
@@ -196,9 +274,6 @@ function lowestCyclicComponent(edges: number[][], from: number) {
             const successors = edges[frame.node];
             if (frame.nextSuccessor < successors.length) {
                 const successor = successors[frame.nextSuccessor++];
-                if (successor < from) {
-                    continue;
-                }
                 if (order[successor] === -1) {
                     visit(successor);
                     path.push({ node: successor, nextSuccessor: 0 });
@@ -214,142 +289,81 @@ function lowestCyclicComponent(edges: number[][], from: number) {
                 lowLink[parent.node] = Math.min(lowLink[parent.node], lowLink[frame.node]);
             }
             if (lowLink[frame.node] === order[frame.node]) {
-                const component = new Set<number>();
                 let member;
                 do {
                     member = stack.pop()!;
                     onStack[member] = false;
-                    component.add(member);
+                    componentIds[member] = nextComponent;
                 } while (member !== frame.node);
-                consider(component);
+                nextComponent++;
             }
         }
     }
 
-    return best;
+    return componentIds;
 
     function visit(node: number) {
         order[node] = lowLink[node] = nextOrder++;
         stack.push(node);
         onStack[node] = true;
     }
-
-    function consider(component: Set<number>) {
-        let start = nodeCount;
-        for (const node of component) {
-            start = Math.min(start, node);
-        }
-        if (component.size === 1 && !edges[start].includes(start)) {
-            return;
-        }
-        if (best === undefined || start < best.start) {
-            best = { start, component };
-        }
-    }
 }
 
-function printCycles(pkg: Package, cycles: string[][]) {
-    std.out(ansi.red("Cycles detected:"), "\n");
+/** Shortest import cycle that starts and ends at `node`, within its strongly connected component. */
+function shortestCycleThrough(edges: number[][], node: number, componentIds: number[]) {
+    if (edges[node].includes(node)) {
+        return [node, node];
+    }
+    const paths = edges[node]
+        .filter(successor => componentIds[successor] === componentIds[node])
+        .map(successor => shortestPath(edges, successor, node, componentIds));
+    return [node, ...paths.reduce((shortest, path) => (path.length < shortest.length ? path : shortest))];
+}
+
+/** Shortest import path from `from` to `to` within their strongly connected component, both ends included. */
+function shortestPath(edges: number[][], from: number, to: number, componentIds: number[]) {
+    const previous = new Map<number, number>([[from, from]]);
+    const pending = [from];
+    for (let index = 0; index < pending.length && !previous.has(to); index++) {
+        for (const successor of edges[pending[index]]) {
+            if (componentIds[successor] === componentIds[from] && !previous.has(successor)) {
+                previous.set(successor, pending[index]);
+                pending.push(successor);
+            }
+        }
+    }
+
+    const path = [to];
+    while (path[0] !== from) {
+        path.unshift(previous.get(path[0])!);
+    }
+    return path;
+}
+
+function printReport(pkg: Package, { graph, risks, cycleCount, moduleCount }: CycleReport) {
     const src = pkg.resolve("src");
-    for (const cycle of cycles) {
-        std.out("  ", cycle.map(name => ansi.bright.blue(relative(src, name))).join(" → "), " ↩\n");
-    }
-    if (cycles.length >= MAX_CYCLES) {
-        std.out(`\n${ansi.red(`Stopping search after max ${MAX_CYCLES} cycles`)}\n`);
-    }
-}
+    const name = (node: number) => relative(src, graph.names[node]);
 
-/**
- * Extract the module specifiers a file depends on at load time.  Type-only, deferred, dynamic and fully-elided
- * imports are excluded because none of them creates a load-time edge, so none can form a cycle.
- */
-function importsOf(source: SourceFile) {
-    const specifiers = Array<string>();
-
-    function addSpecifier(node?: Expression) {
-        if (node !== undefined && isStringLiteral(node)) {
-            specifiers.push(node.text);
-        }
-    }
-
-    function visit(node: Node) {
-        if (isImportDeclaration(node)) {
-            if (importsAtLoadTime(node)) {
-                addSpecifier(node.moduleSpecifier);
+    if (risks.length) {
+        std.out(ansi.red("Load-time uses inside import cycles:"), "\n");
+        for (const { from, to, uses, cycle } of risks) {
+            const firstLines = new Map<string, LoadTimeUse>();
+            for (const use of uses) {
+                if (!firstLines.has(use.name)) {
+                    firstLines.set(use.name, use);
+                }
             }
-        } else if (isExportDeclaration(node)) {
-            if (exportsAtLoadTime(node)) {
-                addSpecifier(node.moduleSpecifier);
-            }
-        } else if (
-            isImportEqualsDeclaration(node) &&
-            !node.isTypeOnly &&
-            isExternalModuleReference(node.moduleReference)
-        ) {
-            addSpecifier(node.moduleReference.expression);
-        }
-
-        node.forEachChild(visit);
-    }
-
-    source.forEachChild(visit);
-
-    return specifiers;
-}
-
-function importsAtLoadTime(node: ImportDeclaration) {
-    const clause = node.importClause;
-    if (clause === undefined) {
-        // Bare `import "x"` exists only for its side effects
-        return true;
-    }
-
-    // `import type` is erased; `import defer` and `import source` do not evaluate the module at load time
-    if (clause.phaseModifier !== undefined) {
-        return false;
-    }
-
-    if (clause.name !== undefined) {
-        return true;
-    }
-
-    const bindings = clause.namedBindings;
-    if (bindings === undefined || !isNamedImports(bindings)) {
-        return true;
-    }
-
-    // esbuild erases empty and all-type binding lists alike, so neither is a load-time edge
-    return !bindings.elements.every(element => element.isTypeOnly);
-}
-
-function exportsAtLoadTime(node: ExportDeclaration) {
-    if (node.isTypeOnly) {
-        return false;
-    }
-
-    const clause = node.exportClause;
-    if (clause === undefined || !isNamedExports(clause)) {
-        return true;
-    }
-
-    return !clause.elements.every(element => element.isTypeOnly);
-}
-
-function resolveDeps(pkg: Package, sourceFilename: string, deps: string[]) {
-    const dir = dirname(sourceFilename);
-    const aliases = pkg.importAliases;
-    const resolved = Array<string>();
-
-    for (let dep of deps) {
-        let base = dir;
-        if (dep.startsWith("#")) {
-            dep = aliases.rewrite(dep);
-            base = pkg.path;
-        }
-        if (dep.startsWith("./") || dep.startsWith("../")) {
-            resolved.push(resolve(base, dep));
+            const what = [...firstLines.values()].map(({ name, kind, line }) => `${kind} ${name} (line ${line})`);
+            std.out("  ", ansi.bright.blue(name(from)), " ", what.join(", "), " from ", ansi.bright.blue(name(to)), "\n");
+            std.out("    ", cycle.map(node => name(node)).join(" → "), "\n");
         }
     }
 
-    return resolved;
+    std.out(
+        ansi.dim(
+            `${cycleCount} import ${cycleCount === 1 ? "cycle spans" : "cycles span"} ${moduleCount} modules; ` +
+                `${risks.length} load-time ${risks.length === 1 ? "use" : "uses"} inside them`,
+        ),
+        "\n",
+    );
 }

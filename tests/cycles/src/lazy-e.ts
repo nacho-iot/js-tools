@@ -1,5 +1,3 @@
 import { helper } from "./lazy-f.js";
 
-export function lazy() {
-    return helper();
-}
+export const lazy = helper;

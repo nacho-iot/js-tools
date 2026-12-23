@@ -1,5 +1,7 @@
 import { fromR } from "../parent-r.js";
 
+export const parentQ = fromR();
+
 export function fromQ() {
-    return `q:${fromR()}`;
+    return parentQ;
 }

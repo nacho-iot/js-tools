@@ -138,7 +138,9 @@ export class Project {
     }
 
     async #build(format: Format, indir: string, outdir: string) {
-        const entryPoints = await this.#targetsOf(indir, outdir, "ts", "js");
+        const entryPoints = (await this.#targetsOf(indir, outdir, "ts", "js")).filter(
+            ({ in: file }) => !file.endsWith(".d.ts"),
+        );
 
         const configPath = this.pkg.resolve(CONFIG_PATH);
         for (const entry of entryPoints) {
@@ -166,6 +168,12 @@ export class Project {
 
         for (const entry of await this.#targetsOf(indir, outdir, "d.ts", "cjs", "mjs", "d.cts", "d.mts")) {
             await cp(entry.in, entry.out);
+            if (entry.out.endsWith(".d.ts")) {
+                // dist must not contain a transpiled .d.js next to a declaration file
+                const transpiled = entry.out.replace(/\.ts$/, ".js");
+                await rm(transpiled, { force: true });
+                await rm(`${transpiled}.map`, { force: true });
+            }
         }
     }
 
