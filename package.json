@@ -73,7 +73,7 @@
         "esbuild": "^0.28.1",
         "minimatch": "^10.2.6",
         "type-fest": "^5.8.0",
-        "typescript": "~7.0.2"
+        "typescript": "~7.1.2"
     },
     "optionalDependencies": {
         "@esbuild/linux-x64": "^0.28.1"

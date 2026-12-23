@@ -26,6 +26,9 @@ grep -q '"path": "../../a/src"' packages/b/src/tsconfig.json || {
     exit 1
 }
 
+# Workspace mode analyzes every library through one shared API instance
+nacho-build cycles
+
 sleep 1
 ref=$(mktemp)
 nacho-build
