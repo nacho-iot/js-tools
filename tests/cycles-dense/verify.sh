@@ -41,7 +41,7 @@ fi
 wait "$search"
 perl -pi -e 's/\e\[[0-9;]*m//g; s{\\}{/}g' "$log"
 
-if ! grep -q "1 import cycle spans 2 modules; 1 load-time use inside them" "$log" ||
+if ! grep -q "2 modules in 1 import cycle group; 1 load-time use inside them" "$log" ||
     ! grep -qE "^  loop\.js reads last .* from last\.js$" "$log"; then
     echo "ERROR: expected only loop.js to read last.js at load time" >&2
     cat "$log" >&2
