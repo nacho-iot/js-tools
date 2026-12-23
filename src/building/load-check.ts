@@ -110,7 +110,7 @@ export async function loadCheckTargetOf(pkg: Package, exclude: string[]): Promis
     const excluded = [...exclude, ...(settings?.exclude ?? [])].map(
         pattern => new Minimatch(pattern.replace(/^\.\//, "")),
     );
-    const modules = (await pkg.glob("dist/esm/**/*.js")).filter(path => {
+    const modules = (await pkg.glob(["dist/esm/**/*.js", "dist/esm/**/*.mjs", "dist/esm/**/*.cjs"])).filter(path => {
         const name = posixPath(relative(dist, path));
         return !excluded.some(pattern => pattern.match(name));
     });

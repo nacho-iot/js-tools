@@ -47,6 +47,7 @@ import {
     isNamedImports,
     isNamespaceImport,
     isNewExpression,
+    isParameterDeclaration,
     isParenthesizedExpression,
     isPropertyAccessExpression,
     isPropertyAssignment,
@@ -384,11 +385,41 @@ function valueReferencesOf(source: SourceFile) {
             references.add(node.text);
             return;
         }
-        node.forEachChild(visit);
+        if (isBreakOrContinueStatement(node)) {
+            return;
+        }
+        const names = declaredNamesOf(node);
+        node.forEachChild(child => (names.includes(child) ? undefined : visit(child)));
     }
 
     source.forEachChild(visit);
     return references;
+}
+
+/** Identifiers of a node that name what it declares, so they are not references to an import of the same name. */
+function declaredNamesOf(node: Node): Node[] {
+    if (
+        isFunctionDeclaration(node) ||
+        isFunctionExpression(node) ||
+        isClassDeclaration(node) ||
+        isClassExpression(node) ||
+        isMethodDeclaration(node) ||
+        isPropertyDeclaration(node) ||
+        isGetAccessorDeclaration(node) ||
+        isSetAccessorDeclaration(node) ||
+        isEnumMember(node) ||
+        isParameterDeclaration(node) ||
+        isVariableDeclaration(node)
+    ) {
+        return node.name !== undefined && isIdentifier(node.name) ? [node.name] : [];
+    }
+    if (isBindingElement(node)) {
+        return [node.name, node.propertyName].filter(name => name !== undefined && isIdentifier(name));
+    }
+    if (isLabeledStatement(node)) {
+        return [node.label];
+    }
+    return [];
 }
 
 function allImportsOf(source: SourceFile) {

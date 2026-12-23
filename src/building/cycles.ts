@@ -90,6 +90,7 @@ async function analyzeCycles(pkg: Package, progress: Progress, api: API): Promis
         return undefined;
     }
 
+    const inCycle = new Set(cyclic.flat());
     const risks = Array<CycleRisk>();
     for (let from = 0; from < graph.names.length; from++) {
         progress.refresh();
@@ -110,7 +111,7 @@ async function analyzeCycles(pkg: Package, progress: Progress, api: API): Promis
             if (use.kind === "reads" && graph.exports[to].functions.has(definer.name)) {
                 continue;
             }
-            if (to === from && !graph.edges[from].includes(from)) {
+            if (to === from && !inCycle.has(from)) {
                 continue;
             }
             usesByTarget.set(to, [...(usesByTarget.get(to) ?? []), use]);
@@ -118,7 +119,7 @@ async function analyzeCycles(pkg: Package, progress: Progress, api: API): Promis
         for (const [to, uses] of usesByTarget) {
             const cycle =
                 from === to
-                    ? [from, from]
+                    ? shortestCycleThrough(graph.edges, from, componentIds)
                     : [
                           ...shortestPath(graph.edges, from, to, componentIds),
                           ...shortestPath(graph.edges, to, from, componentIds).slice(1),
@@ -223,18 +224,19 @@ function definerOf(
             return definerOf(graph, target, imported, seen);
         }
     }
+    let outside = exports.stars.includes(OUTSIDE);
     for (const star of exports.stars) {
-        if (star !== OUTSIDE) {
-            const definer = definerOf(graph, star, name, seen);
-            if (definer !== undefined) {
-                return definer;
-            }
+        if (star === OUTSIDE) {
+            continue;
+        }
+        const definer = definerOf(graph, star, name, seen);
+        if (definer?.node === OUTSIDE) {
+            outside = true;
+        } else if (definer !== undefined) {
+            return definer;
         }
     }
-    if (exports.stars.includes(OUTSIDE)) {
-        return { node: OUTSIDE, name };
-    }
-    return undefined;
+    return outside ? { node: OUTSIDE, name } : undefined;
 }
 
 /** Resolves a specifier to an absolute path if it names a file of this package. */
@@ -305,6 +307,17 @@ function stronglyConnectedComponents(edges: number[][]) {
         stack.push(node);
         onStack[node] = true;
     }
+}
+
+/** Shortest import cycle that starts and ends at `node`, within its strongly connected component. */
+function shortestCycleThrough(edges: number[][], node: number, componentIds: number[]) {
+    if (edges[node].includes(node)) {
+        return [node, node];
+    }
+    const paths = edges[node]
+        .filter(successor => componentIds[successor] === componentIds[node])
+        .map(successor => shortestPath(edges, successor, node, componentIds));
+    return [node, ...paths.reduce((shortest, path) => (path.length < shortest.length ? path : shortest))];
 }
 
 /** Shortest import path from `from` to `to` within their strongly connected component, both ends included. */

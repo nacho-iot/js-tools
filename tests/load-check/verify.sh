@@ -32,13 +32,14 @@ grep -qE "^  noisy\.js: TypeError: noisy failed \(at .*src/noisy\.ts:2" "$log" |
 grep -qE "^  bad-link\.js: SyntaxError: .*'missing'" "$log" || fail "expected the link error of bad-link.js"
 grep -qE "^  exits\.js: exited during load with code 3$" "$log" || fail "expected the exit code of exits.js"
 grep -qE "^  late\.js: Error: late failure \(at .*late-lib/index\.js" "$log" || fail "expected the late error of late.js"
+grep -qE "^  raw\.mjs: Error: raw\.mjs fails" "$log" || fail "expected raw.mjs to be loaded"
 for module in derived index plain broken-by-config broken-by-option handwritten.d; do
     if grep -qE "^  $module\.js:" "$log"; then
         fail "$module.js must not be reported"
     fi
 done
 
-nacho-build load-check --exclude broken-by-option.js ./base.js never-settles.js noisy.js bad-link.js exits.js late.js >"$log" 2>&1 || fail "expected exit code 0 with base.js excluded"
+nacho-build load-check --exclude broken-by-option.js ./base.js never-settles.js noisy.js bad-link.js exits.js late.js raw.mjs >"$log" 2>&1 || fail "expected exit code 0 with base.js excluded"
 
 echo 'throw new Error("stale");' >dist/esm/handwritten.d.js
 sleep 1
