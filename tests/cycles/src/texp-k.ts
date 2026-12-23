@@ -4,6 +4,4 @@ export interface KType {
     value: string;
 }
 
-export function fromK() {
-    return fromL();
-}
+export const k = fromL();
