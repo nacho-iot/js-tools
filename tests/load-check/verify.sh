@@ -19,7 +19,9 @@ fail() {
 }
 
 status=0
+started=$SECONDS
 nacho-build load-check --exclude broken-by-option.js >"$log" 2>&1 || status=$?
+elapsed=$((SECONDS - started))
 perl -pi -e 's/\e\[[0-9;]*m//g; s{\\}{/}g' "$log"
 
 [ "$status" = 1 ] || fail "expected exit code 1, got $status"
@@ -33,13 +35,16 @@ grep -qE "^  bad-link\.js: SyntaxError: .*'missing'" "$log" || fail "expected th
 grep -qE "^  exits\.js: exited during load with code 3$" "$log" || fail "expected the exit code of exits.js"
 grep -qE "^  late\.js: Error: late failure \(at .*late-lib/index\.js" "$log" || fail "expected the late error of late.js"
 grep -qE "^  raw\.mjs: Error: raw\.mjs fails" "$log" || fail "expected raw.mjs to be loaded"
-for module in derived index plain broken-by-config broken-by-option handwritten.d; do
-    if grep -qE "^  $module\.js:" "$log"; then
+grep -qE "^  race\.js: Error: during load" "$log" || fail "expected race.js to keep its failure"
+grep -qE "^  uses-require\.mjs: ReferenceError: require is not defined" "$log" || fail "expected require to be undefined in ESM"
+[ "$elapsed" -lt 20 ] || fail "a subprocess holding stderr must not delay load-check (took $elapsed s)"
+for module in derived index plain broken-by-config broken-by-option handwritten.d spawner; do
+    if grep -qE "^  $module\.m?js:" "$log"; then
         fail "$module.js must not be reported"
     fi
 done
 
-nacho-build load-check --exclude broken-by-option.js ./base.js never-settles.js noisy.js bad-link.js exits.js late.js raw.mjs >"$log" 2>&1 || fail "expected exit code 0 with base.js excluded"
+nacho-build load-check --exclude broken-by-option.js ./base.js never-settles.js noisy.js bad-link.js exits.js late.js raw.mjs race.js uses-require.mjs >"$log" 2>&1 || fail "expected exit code 0 with base.js excluded"
 
 echo 'throw new Error("stale");' >dist/esm/handwritten.d.js
 sleep 1

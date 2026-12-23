@@ -17,6 +17,9 @@ import { Progress } from "../util/progress.js";
 
 const LOAD_TIMEOUT_MS = 60_000;
 
+/** How long to wait for the rest of stderr after the child exited. */
+const STDERR_DRAIN_MS = 1_000;
+
 /** Prefixes the line on which the child process reports why its module failed to load. */
 const REPORT_MARKER = "@@nacho-load-check@@";
 
@@ -58,8 +61,10 @@ process.on("exit", code => {
 });
 import(process.argv[1]).then(
     () => {
-        reported = true;
-        process.exit(0);
+        if (!reported) {
+            reported = true;
+            process.exit(0);
+        }
     },
     error => report(...describe(error)),
 );`;
@@ -184,29 +189,47 @@ async function loadAll(modules: string[]) {
  */
 function load(module: string) {
     return new Promise<string | undefined>(resolve => {
-        const started = performance.now();
-        const child = spawn(process.execPath, ["--enable-source-maps", "-e", LOAD_SCRIPT, pathToFileURL(module).href], {
-            stdio: ["ignore", "ignore", "pipe"],
-            timeout: LOAD_TIMEOUT_MS,
-            killSignal: "SIGKILL",
-        });
+        const child = spawn(
+            process.execPath,
+            ["--enable-source-maps", "--input-type=module", "-e", LOAD_SCRIPT, pathToFileURL(module).href],
+            { stdio: ["ignore", "ignore", "pipe"] },
+        );
 
         let stderr = "";
+        let exit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
         child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
-        child.on("error", error => resolve(error.message));
-        child.on("close", (code, signal) => {
-            if (code === 0) {
+
+        // A subprocess that inherits stderr can keep the pipe open after the child exits, so "close" may never come
+        const deadline = setTimeout(() => {
+            child.kill("SIGKILL");
+            finish(exit === undefined ? `did not finish loading within ${LOAD_TIMEOUT_MS / 1000} s` : undefined);
+        }, LOAD_TIMEOUT_MS);
+        let afterExit: NodeJS.Timeout | undefined;
+
+        function finish(timeout?: string) {
+            clearTimeout(deadline);
+            clearTimeout(afterExit);
+            child.stderr.destroy();
+            if (timeout !== undefined) {
+                resolve(timeout);
+            } else if (exit?.code === 0) {
                 resolve(undefined);
-            } else if (signal !== null) {
-                resolve(
-                    performance.now() - started >= LOAD_TIMEOUT_MS
-                        ? `did not finish loading within ${LOAD_TIMEOUT_MS / 1000} s`
-                        : `killed by ${signal}`,
-                );
+            } else if (exit?.signal) {
+                resolve(`killed by ${exit.signal}`);
             } else {
-                resolve(reportOf(stderr) ?? `exited with code ${code}`);
+                resolve(reportOf(stderr) ?? `exited with code ${exit?.code}`);
             }
+        }
+
+        child.on("error", error => {
+            clearTimeout(deadline);
+            resolve(error.message);
         });
+        child.on("exit", (code, signal) => {
+            exit = { code, signal };
+            afterExit = setTimeout(finish, STDERR_DRAIN_MS);
+        });
+        child.on("close", () => finish());
     });
 }
 

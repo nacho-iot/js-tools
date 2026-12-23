@@ -198,6 +198,12 @@ export class Package {
         target = undefined;
     }
 
+    /** The packages this workspace lists in `workspaces`, or this package alone if it lists none. */
+    get workspacePackages() {
+        const paths = this.json.workspaces?.length ? this.json.workspaces : ["."];
+        return paths.map(path => new Package({ path: this.resolve(path) }));
+    }
+
     static get workspace() {
         return this.workspaceFor(workingDir);
     }

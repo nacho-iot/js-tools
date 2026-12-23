@@ -229,7 +229,7 @@ export async function main(argv = process.argv) {
 
         case Mode.LoadCheck: {
             using progress = pkg.start("Checking module loading");
-            const packages = pkg.isWorkspace ? (await Graph.load(pkg)).nodes.map(node => node.pkg) : [pkg];
+            const packages = pkg.isWorkspace ? pkg.workspace.workspacePackages : [pkg];
             const targets = new Array<LoadCheckTarget>();
             for (const candidate of packages) {
                 const target = await loadCheckTargetOf(candidate, loadCheckExclude);

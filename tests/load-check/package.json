@@ -28,6 +28,7 @@
     "dependencies": {
         "never-settles-lib": "file:./never-settles-lib",
         "exit-lib": "file:./exit-lib",
-        "late-lib": "file:./late-lib"
+        "late-lib": "file:./late-lib",
+        "race-lib": "file:./race-lib"
     }
 }
