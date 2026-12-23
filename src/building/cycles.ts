@@ -45,58 +45,219 @@ async function identifyCycles(pkg: Package, progress: Progress, api: API) {
         deps[filename] = resolveDeps(pkg, filename, importsOf(parsed.sourceFile));
     }
 
-    const cycles = [] as string[][];
-    for (const filename in deps) {
-        visit(filename, []);
-        if (cycles.length === MAX_CYCLES) {
-            break;
+    const cycles = findCycles(dependencyGraph(deps), MAX_CYCLES, () => progress.refresh());
+    return cycles.length ? cycles : undefined;
+}
+
+/**
+ * Module graph of one package.  A node is a source file; an edge is a load-time import of another source file of the
+ * package.  Imports name the emitted `.js` file, so a dependency matches its `.ts` source as well.
+ */
+interface DependencyGraph {
+    /** Node name for reports: the path the first incoming import used, else the source path. */
+    names: string[];
+
+    /** Distinct successors of each node. */
+    edges: number[][];
+}
+
+function dependencyGraph(deps: Record<string, string[]>): DependencyGraph {
+    const filenames = Object.keys(deps);
+    const indexOf = new Map(filenames.map((filename, index) => [filename, index]));
+    const names = [...filenames];
+    const named = new Set<number>();
+
+    const edges = filenames.map(filename => {
+        const successors = new Set<number>();
+        for (const dep of deps[filename]) {
+            const target = indexOf.get(dep) ?? indexOf.get(dep.replace(/\.js$/, ".ts"));
+            if (target === undefined) {
+                continue;
+            }
+            successors.add(target);
+            if (!named.has(target)) {
+                named.add(target);
+                names[target] = dep;
+            }
         }
+        return [...successors];
+    });
+
+    return { names, edges };
+}
+
+/**
+ * Lists the elementary cycles of a graph with Johnson's algorithm, at most `limit` of them.  Each cycle starts at its
+ * node with the lowest index.  Run time is O(nodes + edges) for files that lie on no cycle, plus O(size of the strongly
+ * connected component) for each file on a cycle and for each reported cycle.  The search keeps its own stack, so a
+ * large component cannot overflow the call stack.
+ *
+ * @see Donald B. Johnson, "Finding All the Elementary Circuits of a Directed Graph", SIAM J. Comput. 4(1), 1975
+ */
+function findCycles({ names, edges }: DependencyGraph, limit: number, onStep: () => void) {
+    const cycles = Array<string[]>();
+    const nodeCount = edges.length;
+    const componentIds = stronglyConnectedComponents(edges);
+    const componentSizes = new Map<number, number>();
+    for (const id of componentIds) {
+        componentSizes.set(id, (componentSizes.get(id) ?? 0) + 1);
+    }
+    const predecessors = Array.from({ length: nodeCount }, () => Array<number>());
+    edges.forEach((successors, node) => successors.forEach(successor => predecessors[successor].push(node)));
+
+    const blocked = Array<boolean>(nodeCount).fill(false);
+    const blockedBy = Array.from({ length: nodeCount }, () => new Set<number>());
+    let start = 0;
+    let component = new Set<number>();
+
+    for (; start < nodeCount && cycles.length < limit; start++) {
+        if (componentSizes.get(componentIds[start])! === 1 && !edges[start].includes(start)) {
+            continue;
+        }
+        component = startComponent();
+        for (const node of component) {
+            blocked[node] = false;
+            blockedBy[node].clear();
+        }
+        searchFromStart();
     }
 
-    function visit(filename: string, breadcrumb: string[]) {
-        progress.refresh();
-        const fileDeps = deps[filename] ?? deps[filename.replace(/\.js$/, ".ts")];
-        if (fileDeps === undefined) {
-            return;
+    return cycles;
+
+    /** Nodes that lie on a cycle through `start` using only nodes with an index of `start` or higher. */
+    function startComponent() {
+        const reachable = walk(node => edges[node]);
+        const reaching = walk(node => predecessors[node]);
+        return new Set([...reachable].filter(node => reaching.has(node)));
+    }
+
+    function walk(next: (node: number) => number[]) {
+        const seen = new Set([start]);
+        const pending = [start];
+        while (pending.length) {
+            for (const node of next(pending.pop()!)) {
+                if (node >= start && componentIds[node] === componentIds[start] && !seen.has(node)) {
+                    seen.add(node);
+                    pending.push(node);
+                }
+            }
         }
+        return seen;
+    }
 
-        const previousIndex = breadcrumb.indexOf(filename);
-        if (previousIndex !== -1) {
-            const newCycle = breadcrumb.slice(previousIndex);
-            for (const cycle of cycles) {
-                const filenameOffset = cycle.indexOf(filename);
-                if (cycle.length !== newCycle.length) {
+    /** Johnson's CIRCUIT procedure, with an explicit stack of path frames in place of recursion. */
+    function searchFromStart() {
+        const path = [{ node: start, nextSuccessor: 0, found: false }];
+        blocked[start] = true;
+
+        while (path.length) {
+            onStep();
+            const frame = path[path.length - 1];
+            const successors = edges[frame.node];
+
+            if (frame.nextSuccessor < successors.length && cycles.length < limit) {
+                const successor = successors[frame.nextSuccessor++];
+                if (!component.has(successor)) {
                     continue;
                 }
-                if (filenameOffset === -1) {
-                    continue;
+                if (successor === start) {
+                    cycles.push(path.map(({ node }) => names[node]));
+                    frame.found = true;
+                } else if (!blocked[successor]) {
+                    blocked[successor] = true;
+                    path.push({ node: successor, nextSuccessor: 0, found: false });
                 }
+                continue;
+            }
 
-                let i = 0;
-                for (i = 0; i < newCycle.length; i++) {
-                    if (newCycle[i] !== cycle[(filenameOffset + i) % newCycle.length]) {
-                        break;
+            path.pop();
+            if (frame.found) {
+                unblock(frame.node);
+                const parent = path[path.length - 1];
+                if (parent !== undefined) {
+                    parent.found = true;
+                }
+            } else {
+                for (const successor of successors) {
+                    if (component.has(successor)) {
+                        blockedBy[successor].add(frame.node);
                     }
                 }
-
-                if (i === newCycle.length) {
-                    return;
-                }
-            }
-            cycles.push(newCycle);
-            return;
-        }
-
-        breadcrumb = [...breadcrumb, filename];
-        for (const dep of fileDeps) {
-            visit(dep, breadcrumb);
-            if (cycles.length > MAX_CYCLES) {
-                break;
             }
         }
     }
 
-    return cycles.length ? cycles : undefined;
+    function unblock(node: number) {
+        const pending = [node];
+        while (pending.length) {
+            const current = pending.pop()!;
+            blocked[current] = false;
+            for (const other of blockedBy[current]) {
+                if (blocked[other]) {
+                    pending.push(other);
+                }
+            }
+            blockedBy[current].clear();
+        }
+    }
+}
+
+/** Tarjan's algorithm without recursion.  Returns the component id of each node. */
+function stronglyConnectedComponents(edges: number[][]) {
+    const nodeCount = edges.length;
+    const order = Array<number>(nodeCount).fill(-1);
+    const lowLink = Array<number>(nodeCount).fill(0);
+    const componentIds = Array<number>(nodeCount).fill(-1);
+    const onStack = Array<boolean>(nodeCount).fill(false);
+    const stack = Array<number>();
+    let nextOrder = 0;
+    let nextComponent = 0;
+
+    for (let root = 0; root < nodeCount; root++) {
+        if (order[root] !== -1) {
+            continue;
+        }
+        const path = [{ node: root, nextSuccessor: 0 }];
+        visit(root);
+
+        while (path.length) {
+            const frame = path[path.length - 1];
+            const successors = edges[frame.node];
+            if (frame.nextSuccessor < successors.length) {
+                const successor = successors[frame.nextSuccessor++];
+                if (order[successor] === -1) {
+                    visit(successor);
+                    path.push({ node: successor, nextSuccessor: 0 });
+                } else if (onStack[successor]) {
+                    lowLink[frame.node] = Math.min(lowLink[frame.node], order[successor]);
+                }
+                continue;
+            }
+
+            path.pop();
+            const parent = path[path.length - 1];
+            if (parent !== undefined) {
+                lowLink[parent.node] = Math.min(lowLink[parent.node], lowLink[frame.node]);
+            }
+            if (lowLink[frame.node] === order[frame.node]) {
+                let member;
+                do {
+                    member = stack.pop()!;
+                    onStack[member] = false;
+                    componentIds[member] = nextComponent;
+                } while (member !== frame.node);
+                nextComponent++;
+            }
+        }
+    }
+
+    return componentIds;
+
+    function visit(node: number) {
+        order[node] = lowLink[node] = nextOrder++;
+        stack.push(node);
+        onStack[node] = true;
+    }
 }
 
 function printCycles(pkg: Package, cycles: string[][]) {
