@@ -38,13 +38,14 @@ grep -qE "^  raw\.mjs: Error: raw\.mjs fails" "$log" || fail "expected raw.mjs t
 grep -qE "^  race\.js: Error: during load" "$log" || fail "expected race.js to keep its failure"
 grep -qE "^  uses-require\.mjs: ReferenceError: require is not defined" "$log" || fail "expected require to be undefined in ESM"
 [ "$elapsed" -lt 20 ] || fail "a subprocess holding stderr must not delay load-check (took $elapsed s)"
+grep -qE "^  chatty\.mjs: Error: chatty failed" "$log" || fail "expected the report of chatty.mjs after 1 MB of output"
 for module in derived index plain broken-by-config broken-by-option handwritten.d spawner; do
     if grep -qE "^  $module\.m?js:" "$log"; then
         fail "$module.js must not be reported"
     fi
 done
 
-nacho-build load-check --exclude broken-by-option.js ./base.js never-settles.js noisy.js bad-link.js exits.js late.js raw.mjs race.js uses-require.mjs >"$log" 2>&1 || fail "expected exit code 0 with base.js excluded"
+nacho-build load-check --exclude broken-by-option.js ./base.js never-settles.js noisy.js bad-link.js exits.js late.js raw.mjs race.js uses-require.mjs chatty.mjs >"$log" 2>&1 || fail "expected exit code 0 with base.js excluded"
 
 echo 'throw new Error("stale");' >dist/esm/handwritten.d.js
 sleep 1

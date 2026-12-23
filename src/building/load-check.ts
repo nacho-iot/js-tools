@@ -17,6 +17,9 @@ import { Progress } from "../util/progress.js";
 
 const LOAD_TIMEOUT_MS = 60_000;
 
+/** Characters of stderr kept per child.  The report is the last line the child writes, so the tail always holds it. */
+const STDERR_TAIL = 64 * 1024;
+
 /** How long to wait for the rest of stderr after the child exited. */
 const STDERR_DRAIN_MS = 1_000;
 
@@ -197,7 +200,7 @@ function load(module: string) {
 
         let stderr = "";
         let exit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
-        child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+        child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr = (stderr + chunk).slice(-STDERR_TAIL)));
 
         // A subprocess that inherits stderr can keep the pipe open after the child exits, so "close" may never come
         const deadline = setTimeout(() => {
