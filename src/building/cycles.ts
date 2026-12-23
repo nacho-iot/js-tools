@@ -24,9 +24,9 @@ const OUTSIDE = -1;
  * cycles appear only in a count.
  *
  * The report comes from reading the source and explains where a failure comes from.  It misses some load-time reads,
- * such as reads in callbacks run at load time or through a barrel that is part of the cycle, and it does not see
- * modules that depend on the side effects of another module.  `nacho-build load-check` finds load failures by loading
- * the built modules.
+ * such as reads in callbacks run at load time, or reads of a module outside the cycle through a barrel inside it.
+ * It does not see modules that depend on the side effects of another module.  `nacho-build load-check` finds load
+ * failures by loading the built modules.
  */
 export async function reportCycles(pkg: Package, progress: Progress, api: API) {
     const report = await progress.run(pkg.name, () => analyzeCycles(pkg, progress, api));
@@ -195,8 +195,9 @@ function moduleGraph(pkg: Package, files: string[], api: API, onStep: () => void
 }
 
 /**
- * Follows re-exports from `node` to the node that defines the export `name`, and the name it has there.  The node is
- * {@link OUTSIDE} for a definition outside the package; the result is `undefined` when no definition is found.  A namespace (`*`) stops at the node it names.
+ * Follows re-exports from `node` to the node that defines the export `name`, and the name it has there.  The node
+ * is {@link OUTSIDE} for a definition outside the package.  Returns `undefined` when no definition is found.  A
+ * namespace (`*`) stops at the node it names.
  */
 function definerOf(
     graph: ModuleGraph,

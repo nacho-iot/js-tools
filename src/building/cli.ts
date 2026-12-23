@@ -5,11 +5,13 @@
  */
 
 import { API } from "typescript/sync";
+import { std } from "../ansi-text/std.js";
+import { ansi } from "../ansi-text/text-builder.js";
 import { commander } from "../util/commander.js";
 import { Package } from "../util/package.js";
 import { reportCycles } from "./cycles.js";
 import { Graph } from "./graph.js";
-import { checkModuleLoading } from "./load-check.js";
+import { checkModuleLoading, loadCheckTargetOf, LoadCheckTarget } from "./load-check.js";
 import { ProjectBuilder, Target } from "./project-builder.js";
 import { Project } from "./project.js";
 import { manageVersion, VersionArgs } from "../versioning/cli.js";
@@ -226,15 +228,21 @@ export async function main(argv = process.argv) {
         }
 
         case Mode.LoadCheck: {
-            using progress = pkg.start("Loading modules");
-            const packages = pkg.isWorkspace
-                ? (await Graph.load()).nodes.map(node => node.pkg).filter(({ isLibrary }) => isLibrary)
-                : [pkg];
-            let failures = 0;
-            for (const library of packages) {
-                failures += await checkModuleLoading(library, progress, loadCheckExclude);
+            using progress = pkg.start("Checking module loading");
+            const packages = pkg.isWorkspace ? (await Graph.load(pkg)).nodes.map(node => node.pkg) : [pkg];
+            const targets = new Array<LoadCheckTarget>();
+            for (const candidate of packages) {
+                const target = await loadCheckTargetOf(candidate, loadCheckExclude);
+                if (typeof target === "string") {
+                    std.out(ansi.dim(`Skip ${candidate.name}: ${target}`), "\n");
+                } else {
+                    targets.push(target);
+                }
             }
-            if (failures) {
+            if (!targets.some(({ modules }) => modules.length)) {
+                progress.failure("No modules to load");
+                process.exitCode = 1;
+            } else if (await checkModuleLoading(targets, progress)) {
                 process.exitCode = 1;
             }
             break;

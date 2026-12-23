@@ -17,13 +17,45 @@ import { Progress } from "../util/progress.js";
 
 const LOAD_TIMEOUT_MS = 60_000;
 
-const LOAD_SCRIPT = `import(process.argv[1]).then(
-    () => process.exit(0),
+/** Prefixes the line on which the child process reports why its module failed to load. */
+const REPORT_MARKER = "@@nacho-load-check@@";
+
+/**
+ * Runs in the child process.  Reports a failure as JSON on a marked stderr line, so output of the module itself does not
+ * mix with it.  A top-level await that never settles empties the event loop without rejecting, so the exit handler
+ * reports it.
+ */
+const LOAD_SCRIPT = `
+let settled = false;
+const report = (message, location) => {
+    settled = true;
+    process.stderr.write("\\n${REPORT_MARKER}" + JSON.stringify({ message, location }) + "\\n");
+    process.exitCode = 1;
+};
+process.on("exit", () => {
+    if (!settled) {
+        report("top-level await did not settle");
+    }
+});
+import(process.argv[1]).then(
+    () => {
+        settled = true;
+        process.exit(0);
+    },
     error => {
-        process.stderr.write(String(error?.stack ?? error));
+        const stack = String(error?.stack ?? "").split("\\n").map(line => line.trim());
+        const location = stack.find(line => line.includes("file://") && !line.includes("node:internal"));
+        report(error instanceof Error ? error.name + ": " + error.message : String(error), location?.replace(/^at /, ""));
         process.exit(1);
     },
 );`;
+
+/** The modules of one package that `nacho-build load-check` loads. */
+export interface LoadCheckTarget {
+    pkg: Package;
+    dist: string;
+    modules: string[];
+}
 
 interface LoadFailure {
     module: string;
@@ -31,42 +63,74 @@ interface LoadFailure {
 }
 
 /**
- * Imports every module of the ESM build of {@link pkg} as the first module of a fresh node process.
+ * Selects the modules of {@link pkg} for {@link checkModuleLoading}, or returns the reason the package is skipped.
  *
- * A module inside an import cycle can fail when it is the first one loaded, for example with "Cannot access 'X' before
- * initialization", while the package's index loads fine.  This check finds every module that fails this way.  It does
- * not find failures that need two specific modules to be loaded in a given order.
- *
- * Loading runs the top-level code of each module.  Runs after the build.  Skips a package without `dist/esm`, a
- * package whose `nacho.loadCheck` is `false`, and a private package unless `nacho.loadCheck` is an object.
+ * Skips a package without `dist/esm`, a package whose `nacho.loadCheck` is `false`, and a private package or a package
+ * that is not a library unless `nacho.loadCheck` is an object.
  *
  * @param exclude glob patterns, relative to `dist/esm`, of modules that cannot load outside their runtime, such as test
  * helpers that use test runner globals; added to the package's own `nacho.loadCheck.exclude`
- * @returns the number of modules that failed to load
  */
-export async function checkModuleLoading(pkg: Package, progress: Progress, exclude: string[]) {
+export async function loadCheckTargetOf(pkg: Package, exclude: string[]): Promise<LoadCheckTarget | string> {
     const settings = pkg.json.nacho?.loadCheck;
+    if (settings === false) {
+        return "nacho.loadCheck is false";
+    }
+    if (settings === undefined && pkg.json.private) {
+        return "private package without nacho.loadCheck";
+    }
+    if (settings === undefined && !pkg.isLibrary) {
+        return "not a library and no nacho.loadCheck";
+    }
     const dist = pkg.resolve("dist/esm");
-    if (settings === false || (pkg.json.private && settings === undefined) || !isDirectory(dist)) {
-        return 0;
+    if (!isDirectory(dist)) {
+        return "no dist/esm; build first";
     }
 
-    const excluded = [...exclude, ...(settings?.exclude ?? [])].map(pattern => new Minimatch(pattern));
+    const excluded = [...exclude, ...(settings?.exclude ?? [])].map(
+        pattern => new Minimatch(pattern.replace(/^\.\//, "")),
+    );
     const modules = (await pkg.glob("dist/esm/**/*.js")).filter(path => {
         const name = posixPath(relative(dist, path));
         return !excluded.some(pattern => pattern.match(name));
     });
+    return { pkg, dist, modules };
+}
 
-    const what = `${pkg.name} (${modules.length} modules)`;
+/**
+ * Imports every module of the given targets as the first module of a fresh node process, and prints the modules that
+ * fail.
+ *
+ * A module inside an import cycle can fail when it is the first one loaded, for example with "Cannot access 'X' before
+ * initialization", while the package's index loads fine.  This check finds every module that fails this way.  It does
+ * not find failures that need two specific modules to be loaded in a given order, nor errors raised after the module
+ * finished loading, such as by timers it started.
+ *
+ * Loading runs the top-level code of each module.  The check does not build; run it after the build.
+ *
+ * @returns the number of modules that failed to load
+ */
+export async function checkModuleLoading(targets: LoadCheckTarget[], progress: Progress) {
+    const modules = targets.flatMap(({ modules }) => modules);
+    const what = `Load ${modules.length} modules of ${targets.length} packages`;
     progress.update(what);
     const failures = await loadAll(modules);
     if (failures.length === 0) {
         progress.success(what);
-    } else {
-        progress.failure(what);
-        std.out(ansi.red("Modules that fail when loaded first:"), "\n");
-        for (const { module, message } of failures.sort((a, b) => a.module.localeCompare(b.module))) {
-            std.out("  ", ansi.bright.blue(relative(dist, module)), ": ", message, "\n");
+        return 0;
+    }
+    progress.failure(what);
+
+    for (const { pkg, dist, modules } of targets) {
+        const own = new Set(modules);
+        const failed = failures
+            .filter(({ module }) => own.has(module))
+            .sort((a, b) => a.module.localeCompare(b.module));
+        if (failed.length) {
+            std.out(ansi.red(`Modules of ${pkg.name} that fail when loaded first:`), "\n");
+            for (const { module, message } of failed) {
+                std.out("  ", ansi.bright.blue(relative(dist, module)), ": ", message, "\n");
+            }
         }
     }
 
@@ -92,13 +156,15 @@ async function loadAll(modules: string[]) {
 }
 
 /**
- * @returns undefined if the module loads, otherwise the error and the first stack frame
+ * @returns undefined if the module loads, otherwise the reason it did not
  */
 function load(module: string) {
     return new Promise<string | undefined>(resolve => {
+        const started = performance.now();
         const child = spawn(process.execPath, ["-e", LOAD_SCRIPT, pathToFileURL(module).href], {
             stdio: ["ignore", "ignore", "pipe"],
             timeout: LOAD_TIMEOUT_MS,
+            killSignal: "SIGKILL",
         });
 
         let stderr = "";
@@ -108,23 +174,28 @@ function load(module: string) {
             if (code === 0) {
                 resolve(undefined);
             } else if (signal !== null) {
-                resolve(`did not finish loading within ${LOAD_TIMEOUT_MS / 1000} s`);
+                resolve(
+                    performance.now() - started >= LOAD_TIMEOUT_MS
+                        ? `did not finish loading within ${LOAD_TIMEOUT_MS / 1000} s`
+                        : `killed by ${signal}`,
+                );
             } else {
-                resolve(summaryOf(stderr) ?? `exited with code ${code}`);
+                resolve(reportOf(stderr) ?? `exited with code ${code}`);
             }
         });
     });
 }
 
-function summaryOf(stderr: string) {
-    const lines = stderr
+function reportOf(stderr: string) {
+    const line = stderr
         .split("\n")
-        .map(line => line.trim())
-        .filter(line => line !== "");
-    const message = lines.find(line => !line.startsWith("at ") && !line.startsWith("(node:"));
-    const frame = lines.find(line => line.startsWith("at "));
-    if (message === undefined) {
+        .reverse()
+        .find(line => line.startsWith(REPORT_MARKER));
+    if (line === undefined) {
         return;
     }
-    return frame === undefined ? message : `${message} (${frame})`;
+    const { message, location }: { message?: unknown; location?: unknown } = JSON.parse(
+        line.slice(REPORT_MARKER.length),
+    );
+    return typeof location === "string" ? `${message} (at ${location})` : String(message);
 }

@@ -168,6 +168,12 @@ export class Project {
 
         for (const entry of await this.#targetsOf(indir, outdir, "d.ts", "cjs", "mjs", "d.cts", "d.mts")) {
             await cp(entry.in, entry.out);
+            if (entry.out.endsWith(".d.ts")) {
+                // Older builds transpiled declaration files
+                const transpiled = entry.out.replace(/\.ts$/, ".js");
+                await rm(transpiled, { force: true });
+                await rm(`${transpiled}.map`, { force: true });
+            }
         }
     }
 

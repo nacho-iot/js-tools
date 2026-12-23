@@ -24,5 +24,8 @@
                 "broken-by-config.js"
             ]
         }
+    },
+    "dependencies": {
+        "never-settles-lib": "file:./never-settles-lib"
     }
 }

@@ -44,4 +44,7 @@ for f in value-a value-b instance-i1 instance-i2 hoisted-f1 hoisted-f2 type-c ty
 done
 
 grep -q "14 import cycles span 30 modules; 9 load-time uses inside them" "$log" || fail "unexpected summary"
+if grep -qE "^  extstar-a\.js .* from extstar-index\.js$" "$log"; then
+    fail "ext comes from another package and must not be reported"
+fi
 grep -qE "^    self-s\.js → self-s\.js$" "$log" || fail "expected the self-import cycle to be printed once"
