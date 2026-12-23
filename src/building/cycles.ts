@@ -72,7 +72,8 @@ interface CycleRisk {
 interface CycleReport {
     graph: ModuleGraph;
     risks: CycleRisk[];
-    cycleCount: number;
+    /** Groups of modules that import each other, directly or through other modules of the group. */
+    groupCount: number;
     moduleCount: number;
 }
 
@@ -131,7 +132,7 @@ async function analyzeCycles(pkg: Package, progress: Progress, api: API): Promis
     return {
         graph,
         risks,
-        cycleCount: cyclic.length,
+        groupCount: cyclic.length,
         moduleCount: cyclic.reduce((count, nodes) => count + nodes.length, 0),
     };
 }
@@ -340,7 +341,7 @@ function shortestPath(edges: number[][], from: number, to: number, componentIds:
     return path;
 }
 
-function printReport(pkg: Package, { graph, risks, cycleCount, moduleCount }: CycleReport) {
+function printReport(pkg: Package, { graph, risks, groupCount, moduleCount }: CycleReport) {
     const src = pkg.resolve("src");
     const name = (node: number) => relative(src, graph.names[node]);
 
@@ -361,7 +362,7 @@ function printReport(pkg: Package, { graph, risks, cycleCount, moduleCount }: Cy
 
     std.out(
         ansi.dim(
-            `${cycleCount} import ${cycleCount === 1 ? "cycle spans" : "cycles span"} ${moduleCount} modules; ` +
+            `${moduleCount} modules in ${groupCount} import cycle ${groupCount === 1 ? "group" : "groups"}; ` +
                 `${risks.length} load-time ${risks.length === 1 ? "use" : "uses"} inside them`,
         ),
         "\n",
