@@ -1,6 +1,6 @@
 {
     "name": "@nacho-iot/js-tools",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "description": "Build, run, and versioning tooling for TypeScript projects and monorepos",
     "type": "module",
     "scripts": {
