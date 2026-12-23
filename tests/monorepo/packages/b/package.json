@@ -20,5 +20,8 @@
     },
     "dependencies": {
         "@nacho-smoke/a": "0.0.0"
+    },
+    "nacho": {
+        "loadCheck": {}
     }
 }

@@ -21,33 +21,47 @@ const LOAD_TIMEOUT_MS = 60_000;
 const REPORT_MARKER = "@@nacho-load-check@@";
 
 /**
- * Runs in the child process.  Reports a failure as JSON on a marked stderr line, so output of the module itself does not
- * mix with it.  A top-level await that never settles empties the event loop without rejecting, so the exit handler
- * reports it.
+ * Runs in the child process and reports a failure as JSON on a marked stderr line, so output of the module itself does
+ * not mix with it.  The report is flushed before the process exits.
+ *
+ * | Child event                              | Reported                          |
+ * |------------------------------------------|-----------------------------------|
+ * | `import()` rejects                       | the error                         |
+ * | an error is thrown or a promise rejected | the first such error              |
+ * | the event loop empties before `import()` | the top-level await did not settle |
+ * | the module calls `process.exit()`        | the exit code                     |
  */
 const LOAD_SCRIPT = `
-let settled = false;
-const report = (message, location) => {
-    settled = true;
-    process.stderr.write("\\n${REPORT_MARKER}" + JSON.stringify({ message, location }) + "\\n");
-    process.exitCode = 1;
+let reported = false;
+const report = (message, location, code = 1) => {
+    if (reported) {
+        return;
+    }
+    reported = true;
+    process.stderr.write("\\n${REPORT_MARKER}" + JSON.stringify({ message, location }) + "\\n", () => process.exit(code));
 };
-process.on("exit", () => {
-    if (!settled) {
-        report("top-level await did not settle");
+const describe = error => {
+    const stack = String(error instanceof Error ? error.stack : "").split("\\n").map(line => line.trim());
+    const location =
+        stack.find(line => line.startsWith("at ") && !line.includes("node:")) ??
+        stack.find(line => line.startsWith("file://"));
+    return [error instanceof Error ? error.name + ": " + error.message : String(Object(error)), location?.replace(/^at /, "")];
+};
+process.on("uncaughtException", error => report(...describe(error)));
+process.on("unhandledRejection", error => report(...describe(error)));
+process.on("beforeExit", () => report("top-level await did not settle"));
+process.on("exit", code => {
+    if (!reported) {
+        process.stderr.write("\\n${REPORT_MARKER}" + JSON.stringify({ message: "exited during load with code " + code }) + "\\n");
+        process.exitCode = code === 0 ? 1 : code;
     }
 });
 import(process.argv[1]).then(
     () => {
-        settled = true;
+        reported = true;
         process.exit(0);
     },
-    error => {
-        const stack = String(error?.stack ?? "").split("\\n").map(line => line.trim());
-        const location = stack.find(line => line.includes("file://") && !line.includes("node:internal"));
-        report(error instanceof Error ? error.name + ": " + error.message : String(error), location?.replace(/^at /, ""));
-        process.exit(1);
-    },
+    error => report(...describe(error)),
 );`;
 
 /** The modules of one package that `nacho-build load-check` loads. */
@@ -55,6 +69,9 @@ export interface LoadCheckTarget {
     pkg: Package;
     dist: string;
     modules: string[];
+
+    /** Set when the package has ESM support but no `dist/esm`, which fails the check. */
+    unbuilt?: boolean;
 }
 
 interface LoadFailure {
@@ -65,7 +82,7 @@ interface LoadFailure {
 /**
  * Selects the modules of {@link pkg} for {@link checkModuleLoading}, or returns the reason the package is skipped.
  *
- * Skips a package without `dist/esm`, a package whose `nacho.loadCheck` is `false`, and a private package or a package
+ * Skips a package without ESM support, a package whose `nacho.loadCheck` is `false`, and a private package or a package
  * that is not a library unless `nacho.loadCheck` is an object.
  *
  * @param exclude glob patterns, relative to `dist/esm`, of modules that cannot load outside their runtime, such as test
@@ -82,9 +99,12 @@ export async function loadCheckTargetOf(pkg: Package, exclude: string[]): Promis
     if (settings === undefined && !pkg.isLibrary) {
         return "not a library and no nacho.loadCheck";
     }
+    if (!pkg.supportsEsm) {
+        return "no ESM build";
+    }
     const dist = pkg.resolve("dist/esm");
     if (!isDirectory(dist)) {
-        return "no dist/esm; build first";
+        return { pkg, dist, modules: [], unbuilt: true };
     }
 
     const excluded = [...exclude, ...(settings?.exclude ?? [])].map(
@@ -112,7 +132,7 @@ export async function loadCheckTargetOf(pkg: Package, exclude: string[]): Promis
  */
 export async function checkModuleLoading(targets: LoadCheckTarget[], progress: Progress) {
     const modules = targets.flatMap(({ modules }) => modules);
-    const what = `Load ${modules.length} modules of ${targets.length} packages`;
+    const what = `Load ${count(modules.length, "module")} of ${count(targets.length, "package")}`;
     progress.update(what);
     const failures = await loadAll(modules);
     if (failures.length === 0) {
@@ -135,6 +155,10 @@ export async function checkModuleLoading(targets: LoadCheckTarget[], progress: P
     }
 
     return failures.length;
+}
+
+function count(n: number, noun: string) {
+    return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 
 async function loadAll(modules: string[]) {
@@ -161,7 +185,7 @@ async function loadAll(modules: string[]) {
 function load(module: string) {
     return new Promise<string | undefined>(resolve => {
         const started = performance.now();
-        const child = spawn(process.execPath, ["-e", LOAD_SCRIPT, pathToFileURL(module).href], {
+        const child = spawn(process.execPath, ["--enable-source-maps", "-e", LOAD_SCRIPT, pathToFileURL(module).href], {
             stdio: ["ignore", "ignore", "pipe"],
             timeout: LOAD_TIMEOUT_MS,
             killSignal: "SIGKILL",

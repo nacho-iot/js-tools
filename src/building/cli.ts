@@ -239,8 +239,14 @@ export async function main(argv = process.argv) {
                     targets.push(target);
                 }
             }
-            if (!targets.some(({ modules }) => modules.length)) {
-                progress.failure("No modules to load");
+            const unbuilt = targets.filter(({ unbuilt }) => unbuilt);
+            for (const { pkg: target } of unbuilt) {
+                progress.failure(`${target.name}: no dist/esm; build first`);
+            }
+            if (unbuilt.length || !targets.some(({ modules }) => modules.length)) {
+                if (!unbuilt.length) {
+                    progress.failure("No modules to load");
+                }
                 process.exitCode = 1;
             } else if (await checkModuleLoading(targets, progress)) {
                 process.exitCode = 1;

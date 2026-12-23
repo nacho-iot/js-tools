@@ -20,5 +20,8 @@
                 "default": "./dist/cjs/index.js"
             }
         }
+    },
+    "nacho": {
+        "loadCheck": {}
     }
 }

@@ -23,7 +23,8 @@ load, for example because of an import cycle.  Run it after the build.  Configur
 
 `exclude` lists glob patterns relative to `dist/esm`.  `"loadCheck": false` skips the package.  Private packages and
 packages that are not libraries are skipped unless `loadCheck` is an object, because their modules are often scripts
-that do work when loaded.  `--exclude <patterns...>` adds patterns for all packages.
+that do work when loaded.  `--exclude <patterns...>` adds patterns for all packages.  The check also fails when a package with ESM
+support has no `dist/esm`, or when no module was found.
 
 ## License
 

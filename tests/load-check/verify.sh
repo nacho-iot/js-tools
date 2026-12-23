@@ -4,7 +4,7 @@ set -euo pipefail
 log=$(mktemp)
 status=0
 nacho-build load-check >"$log" 2>&1 || status=$?
-[ "$status" = 1 ] && grep -q "no dist/esm; build first" "$log" && grep -q "No modules to load" "$log" || {
+[ "$status" = 1 ] && grep -q "no dist/esm; build first" "$log" || {
     echo "ERROR: expected load-check to fail before the build" >&2
     cat "$log" >&2
     exit 1
@@ -28,15 +28,17 @@ grep -qE "^  base\.js: ReferenceError: Cannot access 'Base' before initializatio
 [ ! -e dist/esm/handwritten.d.js ] || fail "declaration files must not be transpiled"
 [ -e dist/esm/handwritten.d.ts ] || fail "expected handwritten.d.ts to be copied to dist"
 grep -qE "^  never-settles\.js: top-level await did not settle$" "$log" || fail "expected never-settles.js to be reported"
-grep -qE "^  noisy\.js: TypeError: noisy failed \(at .*noisy\.js:2" "$log" || fail "expected the error of noisy.js, not its output"
-grep -qE "^  bad-link\.js: SyntaxError: .*missing.* \(at .*bad-link\.js" "$log" || fail "expected the link error of bad-link.js"
+grep -qE "^  noisy\.js: TypeError: noisy failed \(at .*src/noisy\.ts:2" "$log" || fail "expected the error of noisy.js, not its output"
+grep -qE "^  bad-link\.js: SyntaxError: .*'missing'" "$log" || fail "expected the link error of bad-link.js"
+grep -qE "^  exits\.js: exited during load with code 3$" "$log" || fail "expected the exit code of exits.js"
+grep -qE "^  late\.js: Error: late failure \(at .*late-lib/index\.js" "$log" || fail "expected the late error of late.js"
 for module in derived index plain broken-by-config broken-by-option handwritten.d; do
     if grep -qE "^  $module\.js:" "$log"; then
         fail "$module.js must not be reported"
     fi
 done
 
-nacho-build load-check --exclude broken-by-option.js ./base.js never-settles.js noisy.js bad-link.js >"$log" 2>&1 || fail "expected exit code 0 with base.js excluded"
+nacho-build load-check --exclude broken-by-option.js ./base.js never-settles.js noisy.js bad-link.js exits.js late.js >"$log" 2>&1 || fail "expected exit code 0 with base.js excluded"
 
 echo 'throw new Error("stale");' >dist/esm/handwritten.d.js
 sleep 1

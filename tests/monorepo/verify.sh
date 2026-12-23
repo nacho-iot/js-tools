@@ -84,3 +84,15 @@ if [ "$got" != "9.9.9" ]; then
     echo "ERROR: explicit version should override --bump, got $got" >&2
     exit 1
 fi
+
+# load-check loads the modules of both opted-in private packages in one pool and fails for an unbuilt package
+log=$(mktemp)
+nacho-build load-check >"$log" 2>&1 || { echo "ERROR: load-check failed" >&2; cat "$log" >&2; exit 1; }
+grep -q "of 2 packages" "$log" || { echo "ERROR: expected one pool for both packages" >&2; cat "$log" >&2; exit 1; }
+rm -rf packages/b/dist/esm
+if nacho-build load-check >"$log" 2>&1; then
+    echo "ERROR: expected load-check to fail when packages/b is not built" >&2
+    cat "$log" >&2
+    exit 1
+fi
+grep -q "@nacho-smoke/b: no dist/esm; build first" "$log" || { echo "ERROR: expected the unbuilt package to be named" >&2; cat "$log" >&2; exit 1; }
